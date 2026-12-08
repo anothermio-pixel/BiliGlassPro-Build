@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <mach-o/loader.h>
 #import <objc/runtime.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -12,7 +13,8 @@ typedef NS_ENUM(NSInteger, BGProModule) {
     BGProModuleMessages,
 };
 
-BOOL BGProMatchesHost(NSString *bundle, NSString *version, NSString *build);
+BOOL BGProMatchesHost(NSString * _Nullable version, NSString * _Nullable build,
+                      const struct mach_header * _Nullable image);
 BOOL BGProModuleIsEnabled(NSUserDefaults *defaults, BGProModule module);
 void BGProSetModuleEnabled(NSUserDefaults *defaults, BGProModule module, BOOL enabled);
 

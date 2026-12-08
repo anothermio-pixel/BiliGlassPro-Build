@@ -1,13 +1,15 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <mach-o/dyld.h>
 #import <objc/message.h>
+#import <os/log.h>
 #import "BGProCore.h"
 #include <math.h>
 
 static char RGBusyKey, BGPlateKey, BGSettingsItemKey, BGAdaptiveButtonKey;
 static NSMutableDictionary<NSString *, NSMutableDictionary *> *BGHookStatus;
 static NSHashTable<UIView *> *BGPlateTargets;
-static BOOL BGTabBarOnAtLaunch, BGStatusScheduled;
+static BOOL BGTabBarOnAtLaunch, BGStatusScheduled, BGHasGlassAPI;
 
 static BOOL BGEnabled(BGProModule module) {
     return BGProModuleIsEnabled(NSUserDefaults.standardUserDefaults, module);
@@ -26,8 +28,9 @@ static void BGWriteStatus(void) {
             modules[@(number).stringValue] = @(BGEnabled((BGProModule)number));
         }
         NSDictionary *status = @{
-            @"bundleIdentifier": NSBundle.mainBundle.bundleIdentifier ?: @"",
+            @"originalBundleIdentifier": @([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"tv.danmaku.bilianime"]),
             @"build": [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"",
+            @"glassAPIAvailable": @(BGHasGlassAPI),
             @"hooks": BGHookStatus ?: @{}, @"enabledModules": modules,
             @"nativeTabBarEnabledThisLaunch": @(BGTabBarOnAtLaunch),
         };
@@ -308,6 +311,13 @@ static void BGRefreshModule(BGProModule module) {
         initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(done)];
 }
 - (void)done { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    NSDictionary *tabBar = BGHookStatus[@"-[BBPhoneTabBarControllerV2 usesNativeTabBar]"];
+    if (!BGHasGlassAPI) return @"插件已加载。当前系统未提供液态玻璃 API。";
+    if (![tabBar[@"installed"] boolValue]) return @"插件已加载。原生底栏方法未匹配。";
+    if (![tabBar[@"hit"] boolValue]) return @"插件已加载。原生底栏方法已接入，启动后尚未调用。";
+    return @"插件已加载。B站已调用原生底栏方法。";
+}
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return 6; }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
     NSArray *labels = @[@"原生底栏", @"首页与搜索胶囊", @"视频与动态评论",
@@ -317,7 +327,8 @@ static void BGRefreshModule(BGProModule module) {
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     UISwitch *toggle = [UISwitch new];
     toggle.tag = path.row + 1;
-    toggle.on = BGEnabled((BGProModule)toggle.tag);
+    toggle.on = BGHasGlassAPI && BGEnabled((BGProModule)toggle.tag);
+    toggle.enabled = BGHasGlassAPI;
     toggle.accessibilityLabel = cell.textLabel.text;
     [toggle addTarget:self action:@selector(toggle:) forControlEvents:UIControlEventValueChanged];
     cell.accessoryView = toggle;
@@ -377,40 +388,57 @@ static void BGInstallSettingsEntry(UIViewController *controller) {
             BGSetOwner(item, controller);
             objc_setAssociatedObject(controller, &BGSettingsItemKey, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        NSArray *existing = controller.navigationItem.rightBarButtonItems ?: @[];
-        if (![existing containsObject:item]) {
-            controller.navigationItem.rightBarButtonItems = [existing arrayByAddingObject:item];
-        }
-
         UIView *adaptive = BGObjectProperty(controller, @"adaptiveNavigationBar");
+        if (![adaptive isKindOfClass:UIView.class] || adaptive.hidden ||
+            ![adaptive isDescendantOfView:controller.view]) adaptive = nil;
+        UINavigationBar *system = controller.navigationController.navigationBar;
+        BOOL usesSystemBar = !adaptive && system && !system.hidden && system.window &&
+            system.topItem == controller.navigationItem;
+        NSArray *existing = controller.navigationItem.rightBarButtonItems ?: @[];
         UIButton *button = objc_getAssociatedObject(controller, &BGAdaptiveButtonKey);
-        Class navClass = objc_lookUpClass("BFCAdaptiveNavigationBar");
-        if (!navClass || ![adaptive isKindOfClass:navClass] ||
-            ![adaptive isDescendantOfView:controller.view] || adaptive.hidden) {
+        if (usesSystemBar) {
+            if (![existing containsObject:item]) {
+                controller.navigationItem.rightBarButtonItems = [existing arrayByAddingObject:item];
+            }
             [button removeFromSuperview];
             return;
         }
+        if (!controller.view.window) return;
+        if ([existing containsObject:item]) {
+            NSMutableArray *remaining = [existing mutableCopy];
+            [remaining removeObjectIdenticalTo:item];
+            controller.navigationItem.rightBarButtonItems = remaining;
+        }
+        UIView *container = adaptive ?: controller.view;
         if (!button) {
             button = [UIButton buttonWithType:UIButtonTypeSystem];
-            [button setImage:[UIImage systemImageNamed:@"sparkles"] forState:UIControlStateNormal];
+            [button setTitle:@"玻璃设置" forState:UIControlStateNormal];
             button.accessibilityLabel = @"玻璃设置";
             button.translatesAutoresizingMaskIntoConstraints = NO;
             [button addTarget:action action:@selector(show:) forControlEvents:UIControlEventTouchUpInside];
             BGSetOwner(button, controller);
             objc_setAssociatedObject(controller, &BGAdaptiveButtonKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (button.superview != adaptive) {
+        if (button.superview != container) {
             [button removeFromSuperview];
-            [adaptive addSubview:button];
+            [container addSubview:button];
             UIView *back = BGObjectProperty(adaptive, @"backButton");
-            NSLayoutYAxisAnchor *center = [back isKindOfClass:UIView.class] && [back isDescendantOfView:adaptive]
-                ? back.centerYAnchor : adaptive.layoutMarginsGuide.centerYAnchor;
+            NSLayoutConstraint *vertical;
+            if ([back isKindOfClass:UIView.class] && [back isDescendantOfView:container]) {
+                vertical = [button.centerYAnchor constraintEqualToAnchor:back.centerYAnchor];
+            } else if (adaptive) {
+                vertical = [button.bottomAnchor constraintEqualToAnchor:adaptive.bottomAnchor];
+            } else {
+                vertical = [button.topAnchor constraintEqualToAnchor:container.safeAreaLayoutGuide.topAnchor];
+            }
             [NSLayoutConstraint activateConstraints:@[
-                [button.trailingAnchor constraintEqualToAnchor:adaptive.trailingAnchor constant:-8],
-                [button.centerYAnchor constraintEqualToAnchor:center],
-                [button.widthAnchor constraintEqualToConstant:44], [button.heightAnchor constraintEqualToConstant:44],
+                [button.trailingAnchor constraintEqualToAnchor:container.safeAreaLayoutGuide.trailingAnchor constant:-16],
+                vertical,
+                [button.widthAnchor constraintGreaterThanOrEqualToConstant:44],
+                [button.heightAnchor constraintEqualToConstant:44],
             ]];
         }
+        if (container.subviews.lastObject != button) [container bringSubviewToFront:button];
     } @finally {
         objc_setAssociatedObject(controller, &RGBusyKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -421,6 +449,7 @@ static void BGRegister(NSString *name, NSString *selectorName, const char *retur
     Class cls = objc_lookUpClass(name.UTF8String);
     SEL selector = NSSelectorFromString(selectorName);
     NSString *key = [NSString stringWithFormat:@"-[%@ %@]", name, selectorName];
+    if ([BGHookStatus[key][@"installed"] boolValue]) return;
     BOOL installed = BGProInstallOverride(cls, selector, returnType, argumentType, ^IMP(IMP original) {
         return factory(original, selector, key);
     });
@@ -449,10 +478,31 @@ static void BGAfterObject(NSString *className, NSString *selector, void (^callba
     });
 }
 
+static void BGInstallSettingsHooks(void) {
+    // Both settings controllers are present in the audited main image.
+    for (NSString *ownerClass in @[@"BBPhoneSettingMainVC", @"_TtC12BBSideCenter22SettingsViewController"]) {
+        for (NSString *selector in @[@"viewDidLoad", @"viewDidLayoutSubviews"]) {
+            BGAfterVoid(ownerClass, selector, ^(UIViewController *owner) { BGInstallSettingsEntry(owner); });
+        }
+        BGRegister(ownerClass, @"viewDidAppear:", @encode(void), @encode(BOOL),
+            ^IMP(IMP original, SEL cmd, NSString *key) {
+                return imp_implementationWithBlock(^(UIViewController *owner, BOOL animated) {
+                    ((void (*)(id, SEL, BOOL))original)(owner, cmd, animated);
+                    BGHit(key);
+                    BGInstallSettingsEntry(owner);
+                });
+            });
+    }
+}
+
 static void BGInstallHooks(void) {
-    BGHookStatus = [NSMutableDictionary new];
-    BGPlateTargets = [NSHashTable weakObjectsHashTable];
-    BGTabBarOnAtLaunch = BGEnabled(BGProModuleTabBar);
+    BGInstallSettingsHooks();
+    BGHasGlassAPI = [NSClassFromString(@"UIGlassEffect") respondsToSelector:NSSelectorFromString(@"effectWithStyle:")];
+    if (!BGHasGlassAPI) {
+        BGWriteStatus();
+        return;
+    }
+
     BGRegister(@"BBPhoneTabBarControllerV2", @"usesNativeTabBar", @encode(BOOL), NULL,
         ^IMP(IMP original, SEL cmd, NSString *key) {
             return imp_implementationWithBlock(^BOOL(id object) {
@@ -501,27 +551,27 @@ static void BGInstallHooks(void) {
         BGDecorate(view, BGProModuleMessages, NO);
     });
 
-    for (NSString *selector in @[@"viewDidLoad", @"viewDidLayoutSubviews"]) {
-        BGAfterVoid(@"BBPhoneSettingMainVC", selector, ^(UIViewController *owner) { BGInstallSettingsEntry(owner); });
-    }
-    BGRegister(@"BBPhoneSettingMainVC", @"viewWillAppear:", @encode(void), @encode(BOOL),
-        ^IMP(IMP original, SEL cmd, NSString *key) {
-            return imp_implementationWithBlock(^(UIViewController *owner, BOOL animated) {
-                ((void (*)(id, SEL, BOOL))original)(owner, cmd, animated);
-                BGHit(key);
-                BGInstallSettingsEntry(owner);
-            });
-        });
     BGWriteStatus();
+}
+
+static void BGStart(void) {
+    BGHookStatus = [NSMutableDictionary new];
+    BGPlateTargets = [NSHashTable weakObjectsHashTable];
+    BGTabBarOnAtLaunch = BGEnabled(BGProModuleTabBar);
+    BGInstallHooks();
+    dispatch_async(dispatch_get_main_queue(), ^{ BGInstallHooks(); });
 }
 
 __attribute__((constructor)) static void BGInitialize(void) {
     @autoreleasepool {
         NSBundle *host = NSBundle.mainBundle;
-        if (!BGProMatchesHost(host.bundleIdentifier, [host objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
-                              [host objectForInfoDictionaryKey:@"CFBundleVersion"])) return;
-        if (!NSClassFromString(@"UIGlassEffect")) return;
-        if (NSThread.isMainThread) BGInstallHooks();
-        else dispatch_async(dispatch_get_main_queue(), ^{ BGInstallHooks(); });
+        if (!BGProMatchesHost([host objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
+                              [host objectForInfoDictionaryKey:@"CFBundleVersion"], _dyld_get_image_header(0))) {
+            os_log(OS_LOG_DEFAULT, "BiliGlassPro loaded; audited executable or version did not match");
+            return;
+        }
+        os_log(OS_LOG_DEFAULT, "BiliGlassPro loaded; audited executable matched");
+        if (NSThread.isMainThread) BGStart();
+        else dispatch_async(dispatch_get_main_queue(), ^{ BGStart(); });
     }
 }

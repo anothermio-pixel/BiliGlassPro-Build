@@ -32,9 +32,30 @@ int main(void) {
         CHECK(!BGProModuleIsEnabled(reopened, (BGProModule)0));
         [prefs removePersistentDomainForName:domain];
 
-        CHECK(BGProMatchesHost(@"tv.danmaku.bilianime", @"9.22.0", @"92200100"));
-        CHECK(!BGProMatchesHost(@"test.other", @"9.22.0", @"92200100"));
-        CHECK(!BGProMatchesHost(@"tv.danmaku.bilianime", @"9.22.0", @"92200101"));
+        struct {
+            struct mach_header_64 header;
+            struct uuid_command uuid;
+        } host = {
+            .header = {
+                .magic = MH_MAGIC_64, .cputype = CPU_TYPE_ARM64, .filetype = MH_EXECUTE,
+                .ncmds = 1, .sizeofcmds = sizeof(struct uuid_command),
+            },
+            .uuid = {
+                .cmd = LC_UUID, .cmdsize = sizeof(struct uuid_command),
+                .uuid = { 0x61, 0x5e, 0xcc, 0x51, 0xc3, 0x8a, 0x3e, 0xce,
+                          0xba, 0xc3, 0x1b, 0x6c, 0x30, 0xb8, 0x36, 0x61 },
+            },
+        };
+        const struct mach_header *image = (const struct mach_header *)&host.header;
+        CHECK(BGProMatchesHost(@"9.22.0", @"92200100", image));
+        CHECK(!BGProMatchesHost(@"9.22.1", @"92200100", image));
+        CHECK(!BGProMatchesHost(@"9.22.0", @"92200101", image));
+        CHECK(!BGProMatchesHost(@"9.22.0", @"92200100", NULL));
+        host.uuid.uuid[0] = 0;
+        CHECK(!BGProMatchesHost(@"9.22.0", @"92200100", image));
+        host.uuid.uuid[0] = 0x61;
+        host.uuid.cmdsize = sizeof(struct uuid_command) + 8;
+        CHECK(!BGProMatchesHost(@"9.22.0", @"92200100", image));
 
         SEL method = @selector(enabled);
         __block NSUInteger originalCalls = 0;
