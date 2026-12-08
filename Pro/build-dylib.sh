@@ -9,5 +9,5 @@ xcrun --sdk iphoneos clang -isysroot "$sdk" -target arm64-apple-ios26.0 \
   -install_name @rpath/BiliGlassPro.dylib \
   -framework Foundation -framework UIKit -framework QuartzCore -framework CoreGraphics \
   BGProCore.m BiliGlassPro.m -o "$output"
-xcrun lipo -verify_arch arm64 "$output"
+test "$(xcrun lipo -archs "$output")" = arm64
 xcrun otool -D "$output"
