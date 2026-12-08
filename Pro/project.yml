@@ -1,0 +1,26 @@
+name: BiliGlassPro
+options:
+  deploymentTarget:
+    iOS: '26.0'
+targets:
+  BiliGlassPro:
+    type: library.dynamic
+    platform: iOS
+    sources:
+      - BiliGlassPro.m
+      - BGProCore.h
+      - BGProCore.m
+    settings:
+      base:
+        PRODUCT_NAME: BiliGlassPro
+        EXECUTABLE_PREFIX: ''
+        ARCHS: arm64
+        CLANG_ENABLE_OBJC_ARC: YES
+        CODE_SIGNING_ALLOWED: NO
+        LD_DYLIB_INSTALL_NAME: '@rpath/BiliGlassPro.dylib'
+        OTHER_LDFLAGS: '$(inherited) -framework Foundation -framework UIKit -framework QuartzCore'
+schemes:
+  BiliGlassPro:
+    build:
+      targets:
+        BiliGlassPro: all

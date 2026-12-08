@@ -1,0 +1,35 @@
+name: Build BiliGlassPro
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test runtime overrides and module preferences
+        working-directory: Pro
+        run: |
+          mkdir -p build
+          xcrun --sdk macosx clang -fobjc-arc -fblocks -Wall -Wextra -Werror -Wno-unused-parameter \
+            -framework Foundation -I . BGProCore.m Tests/CoreTests.m -o build/pro-tests
+          build/pro-tests
+      - name: Test local packer
+        working-directory: Pro
+        run: python3 -m unittest discover -s Tests -p 'test_*.py' -v
+      - name: Build arm64 iPhone dynamic library
+        working-directory: Pro
+        run: bash build-dylib.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BiliGlassPro-arm64
+          path: Pro/build/BiliGlassPro.dylib
+          if-no-files-found: error
